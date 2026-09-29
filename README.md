@@ -314,6 +314,19 @@ stateDiagram-v2
     Issued --> Void: Cancel
 ```
 
+Asked of a record rather than a state, the graph says what it could take now:
+
+```elixir
+Hoare.Graph.candidates(transitions, invoice)
+#=> [Invoice.Pay, Invoice.Cancel]            from matches, guards unrun
+
+Hoare.Graph.available(transitions, invoice, fn
+  Invoice.Pay -> [payment_method: card]
+  _ -> []
+end)
+#=> [Invoice.Pay, Invoice.Cancel]            the whole check
+```
+
 Assert on `edges/1` in a test and a change to the lifecycle becomes a
 deliberate diff.
 

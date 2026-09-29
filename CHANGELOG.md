@@ -11,6 +11,9 @@
 - `via` on `%Hoare.Transition{}`: the declaring module, set by
   `use Hoare.Transition` and `use Hoare.Intake`; `nil` when built by hand.
 - `Hoare.Store.Memory.journaled/0`.
+- `Hoare.Graph.candidates/2`: the transitions whose `from` a record is in,
+  guards unrun, and `Hoare.Graph.available/3`: those whose whole check passes,
+  on context keys the caller supplies per transition.
 
 ## 0.4.0 (2026-09-25)
 

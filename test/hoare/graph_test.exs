@@ -5,6 +5,10 @@ defmodule Hoare.GraphTest do
 
   alias Hoare.Graph
 
+  defmodule Invoice do
+    defstruct [:id, :status]
+  end
+
   defstate Draft, status: :draft
   defstate Issued, status: :issued
   defstate Paid, status: :paid
@@ -15,7 +19,12 @@ defmodule Hoare.GraphTest do
   end
 
   defmodule Pay do
-    use Hoare.Transition, from: [Issued], to: Paid
+    use Hoare.Transition, from: [Issued], to: Paid, ctx: [:method]
+
+    import Hoare.Result, only: [ensure: 2]
+
+    @impl Hoare.Transition
+    def guards, do: [ensure(&(&1.method == :card), :no_card)]
   end
 
   defmodule Cancel do
@@ -45,6 +54,23 @@ defmodule Hoare.GraphTest do
   test "entering/2 names a fan-in transition once" do
     assert Graph.entering(@transitions, Void) == [Cancel]
     assert Graph.entering(@transitions, Draft) == []
+  end
+
+  test "candidates/2 is every transition whose from the record is in, guards unrun" do
+    assert Graph.candidates(@transitions, %Invoice{id: 1, status: :draft}) == [Issue, Cancel]
+    assert Graph.candidates(@transitions, %Invoice{id: 1, status: :issued}) == [Pay, Cancel]
+    assert Graph.candidates(@transitions, %Invoice{id: 1, status: :paid}) == []
+  end
+
+  test "available/3 runs the guards on the context the caller supplies" do
+    issued = %Invoice{id: 1, status: :issued}
+
+    assert Graph.available(@transitions, issued, fn
+             Pay -> [method: :card]
+             _ -> []
+           end) == [Pay, Cancel]
+
+    assert Graph.available(@transitions, issued, fn _ -> [] end) == [Cancel]
   end
 
   test "to_mermaid/1 draws the state diagram" do
