@@ -3,7 +3,8 @@ defmodule Hoare.Store do
   What a transition's commit needs from the datastore.
 
   Four operations: a transaction serialised per record, a preloaded read
-  under it by id and another by natural key, and the status write. An
+  under it by id and another by natural key, and the status write; and
+  optionally a journal, told of every move inside the same transaction. An
   `Ecto.Repo` satisfies `update/1` as is and needs the rest added:
 
       defmodule MyApp.Repo do
@@ -44,6 +45,7 @@ defmodule Hoare.Store do
           optional(atom()) => term()
         }
   @type result :: {:ok, term()} | {:error, term()}
+  @type entry :: {from :: module(), via :: module() | nil, to :: module(), subject()}
 
   @doc "Runs `fun` inside a transaction that no other holder of `lock` shares; its result is the return."
   @callback transact_with_lock(lock :: term(), fun :: (-> result())) :: result()
@@ -64,4 +66,26 @@ defmodule Hoare.Store do
               {:ok, subject()} | {:error, :not_found}
 
   @callback update(changeset :: term()) :: {:ok, subject()} | {:error, term()}
+
+  @doc """
+  Records a committed move, inside the commit's transaction.
+
+  Told once per move, after `to` is asserted, with the state the record left,
+  the transition that moved it (`nil` when built without the macro), the state
+  it reached and the record as committed. Not told when a run converges on a
+  move already made. An error fails the commit, so the move and its entry
+  stand or fall together.
+  """
+  @callback journal(from :: module(), via :: module() | nil, to :: module(), subject()) ::
+              :ok | {:error, term()}
+
+  @optional_callbacks journal: 4
+
+  @doc "Journals the move through `store` when it keeps a journal; `:ok` when it does not."
+  @spec journal(module(), module(), module() | nil, module(), subject()) :: :ok | {:error, term()}
+  def journal(store, from, via, to, record) do
+    if function_exported?(store, :journal, 4),
+      do: store.journal(from, via, to, record),
+      else: :ok
+  end
 end

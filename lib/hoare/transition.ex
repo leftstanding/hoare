@@ -42,7 +42,7 @@ defmodule Hoare.Transition do
   alias Hoare.Store
   alias Hoare.Transition
 
-  defstruct [:from, :to, :stranded, guards: [], effects: [], preloads: []]
+  defstruct [:from, :to, :via, :stranded, guards: [], effects: [], preloads: []]
 
   @type ctx :: %{:record => Store.subject(), :state => struct() | nil, optional(atom()) => term()}
   @type arrow :: (ctx() -> {:ok, ctx()} | {:error, term()})
@@ -56,6 +56,7 @@ defmodule Hoare.Transition do
   @type t :: %__MODULE__{
           from: [module(), ...],
           to: module(),
+          via: module() | nil,
           guards: [arrow()],
           effects: [effect()],
           stranded: stranded() | nil,
@@ -105,6 +106,7 @@ defmodule Hoare.Transition do
       @hoare_transition %Hoare.Transition{
         from: unquote(Keyword.fetch!(opts, :from)),
         to: unquote(Keyword.fetch!(opts, :to)),
+        via: __MODULE__,
         preloads: unquote(Keyword.get(opts, :preloads, []))
       }
 
@@ -203,7 +205,8 @@ defmodule Hoare.Transition do
   @doc """
   Commits in one locked transaction: re-reads the record with the transition's
   preloads, checks it again, runs `body` on the re-checked context, writes
-  `to`'s tag and asserts `to` on a second read.
+  `to`'s tag, asserts `to` on a second read and journals the move when the
+  store keeps a journal (`Hoare.Store.journal/5`).
 
   A record already in `to` is a concurrent run of the same transition: it
   commits nothing and is `{:ok, record}` when `converges?` (no effect left
@@ -233,8 +236,10 @@ defmodule Hoare.Transition do
            {:ok, ctx} <- check(transition, %{ctx | record: current}),
            {:ok, _} <- body.(ctx),
            {:ok, _} <- write_tag(store, schema, current, to),
-           {:ok, arrived} <- store.read(schema, id, preloads) do
-        arrived!(to, arrived)
+           {:ok, arrived} <- store.read(schema, id, preloads),
+           {:ok, arrived} <- arrived!(to, arrived),
+           :ok <- journal(store, transition, ctx, arrived) do
+        {:ok, arrived}
       else
         {:to, arrived} when converges? -> {:ok, arrived}
         {:to, _arrived} -> {:error, :status_changed}
@@ -266,6 +271,9 @@ defmodule Hoare.Transition do
       nil -> {:ok, current}
     end
   end
+
+  defp journal(store, %Transition{via: via, to: to}, %{state: %from{}}, arrived),
+    do: Store.journal(store, from, via, to, arrived)
 
   defp converges?(done), do: Enum.all?(done, &is_function(&1, 1))
 

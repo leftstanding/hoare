@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Hoare.Store.journal/4`, optional: told inside the commit's transaction of
+  every move, `{from, via, to, record}`, after `to` is asserted; an error fails
+  the commit. Not told when a run converges or an intake replays.
+  `Hoare.Store.journal/5` calls it when the store defines it.
+- `via` on `%Hoare.Transition{}`: the declaring module, set by
+  `use Hoare.Transition` and `use Hoare.Intake`; `nil` when built by hand.
+- `Hoare.Store.Memory.journaled/0`.
+
 ## 0.4.0 (2026-09-25)
 
 ### Breaking

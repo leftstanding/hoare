@@ -18,7 +18,7 @@ never between.**
 ```
 check    from ▸ guards                  on the record the caller resolved
 perform  effects                        IO; bare = idempotent, {run, undo} = reverted on failure
-commit   lock ▸ read ▸ check ▸ body ▸ write to ▸ read ▸ assert to      one transaction
+commit   lock ▸ read ▸ check ▸ body ▸ write to ▸ read ▸ assert to ▸ journal      one transaction
 ```
 
 No processes, no DSL beyond three `use` macros, no dependencies. Results are
@@ -160,7 +160,8 @@ In one transaction, under the store's lock on `{schema, id}` (or
 `opts[:lock]`), the commit reads the record again with the declared preloads,
 runs the whole check on it, runs the body on the re-checked context, writes
 `to`'s tag through the schema's `changeset/2` (nothing, when `to` is
-untagged), and asserts `to` on a second read. So:
+untagged), asserts `to` on a second read, and journals the move when the
+store keeps a journal. So:
 
 - **Guards run twice**, before the effects and again under the lock. A guard
   is a function of the context alone and writes only keys no effect writes.
@@ -267,6 +268,12 @@ defmodule MyApp.Repo do
   end
 end
 ```
+
+`journal/4` is optional: told of every committed move inside the
+transaction, with `from`, the transition, `to` and the record. It is not told
+when a run converges on a move already made, and an error fails the commit.
+Keep the transition history there, or a trigger for whatever projects from
+it.
 
 Nothing in Hoare depends on Ecto: the record is any struct with `id` and the
 fields its states read, whose module has a `changeset/2` the store's

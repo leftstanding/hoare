@@ -37,6 +37,12 @@ defmodule Hoare.IntakeTest do
 
     @impl Hoare.Store
     defdelegate update(changeset), to: Memory
+
+    @impl Hoare.Store
+    def journal(from, via, to, record) do
+      send(self(), {:journaled, from, via, to, record})
+      Memory.journal(from, via, to, record)
+    end
   end
 
   # The payload is a shape, defined but not yet in the system: an untagged
@@ -130,6 +136,11 @@ defmodule Hoare.IntakeTest do
       assert FakeStore.read_by(Record, [number: "n-1"], []) == {:error, :not_found}
     end
 
+    test "journals the creation from the payload state, on the record it created" do
+      assert {:ok, %{record: created}} = run(ctx(), &insert/1)
+      assert_received {:journaled, Payload, nil, Arrived, ^created}
+    end
+
     test "raises when the body created no record under the key" do
       body = fn _ctx -> {:ok, FakeStore.stored(%Record{id: 1, number: "elsewhere"})} end
 
@@ -175,6 +186,11 @@ defmodule Hoare.IntakeTest do
       assert {:ok, %{record: ^moved}} = run(ctx(), fn _ -> flunk("body ran") end)
     end
 
+    test "journals nothing on a replay" do
+      assert {:ok, _} = run(ctx(), fn _ -> flunk("body ran") end)
+      refute_received {:journaled, _, _, _, _}
+    end
+
     test "refuses a record the key finds but the identity does not claim" do
       assert run(ctx(%{"external_id" => "x-2"}), fn _ -> flunk("body ran") end) ==
                {:error, :conflict}
@@ -214,7 +230,13 @@ defmodule Hoare.IntakeTest do
                schema: Record,
                key: [:number, :account_id],
                identity: [:external_id],
-               transition: %Transition{from: [Payload], to: Arrived, effects: [_], stranded: fun}
+               transition: %Transition{
+                 from: [Payload],
+                 to: Arrived,
+                 via: Receive,
+                 effects: [_],
+                 stranded: fun
+               }
              } = Receive.intake()
 
       assert is_function(fun, 2)

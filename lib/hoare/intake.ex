@@ -45,8 +45,8 @@ defmodule Hoare.Intake do
   positioned against `from` and `to` a row either exists or does not.
 
   - No row: the body creates it, and `to` is asserted on the row read back
-    under the key. A body that creates nothing under the key raises, as does
-    one whose row is not in `to`.
+    under the key, then journaled from the payload state. A body that creates
+    nothing under the key raises, as does one whose row is not in `to`.
   - A row matching `identity`: the same payload arriving again. It converges
     as `{:ok, record}` when every completed effect was bare, and is
     `{:error, :already_exists}`, with the undos run, otherwise.
@@ -99,6 +99,7 @@ defmodule Hoare.Intake do
         transition: %Hoare.Transition{
           from: unquote(Keyword.fetch!(opts, :from)),
           to: unquote(Keyword.fetch!(opts, :to)),
+          via: __MODULE__,
           preloads: unquote(Keyword.get(opts, :preloads, []))
         },
         schema: unquote(Keyword.fetch!(opts, :schema)),
@@ -192,8 +193,13 @@ defmodule Hoare.Intake do
     end)
   end
 
-  defp create(intake, store, key, ctx, body) do
-    with {:ok, _} <- body.(ctx), do: arrived!(intake, store, key)
+  defp create(%Intake{transition: %Transition{via: via, to: to}} = intake, store, key, ctx, body) do
+    %{state: %from{}} = ctx
+
+    with {:ok, _} <- body.(ctx),
+         {:ok, record} <- arrived!(intake, store, key),
+         :ok <- Store.journal(store, from, via, to, record),
+         do: {:ok, record}
   end
 
   defp arrived!(%Intake{schema: schema, transition: %Transition{to: to}} = intake, store, key) do

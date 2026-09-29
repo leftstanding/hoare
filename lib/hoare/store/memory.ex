@@ -13,7 +13,8 @@ defmodule Hoare.Store.Memory do
   the states need it. `read_by/3` scans them, taking the first whose fields
   match, since nothing here enforces that a natural key is unique. `update/1` takes what the schema's `changeset/2`
   returned: anything shaped like an `Ecto.Changeset` (`data`, `changes`,
-  `valid?`) or a `{record, attrs}` pair.
+  `valid?`) or a `{record, attrs}` pair. `journal/4` keeps the entries in the
+  process too; `journaled/0` returns them oldest first.
   """
 
   @behaviour Hoare.Store
@@ -34,6 +35,9 @@ defmodule Hoare.Store.Memory do
     Process.delete({__MODULE__, schema, id})
     :ok
   end
+
+  @spec journaled() :: [Store.entry()]
+  def journaled, do: {__MODULE__, :journal} |> Process.get([]) |> Enum.reverse()
 
   @impl Store
   def transact_with_lock(_lock, fun), do: fun.()
@@ -63,6 +67,15 @@ defmodule Hoare.Store.Memory do
   def update(%{valid?: false} = changeset), do: {:error, changeset}
   def update(%{data: record, changes: changes}), do: write(record, changes)
   def update({record, attrs}), do: write(record, attrs)
+
+  @impl Store
+  def journal(from, via, to, record) do
+    Process.put({__MODULE__, :journal}, [
+      {from, via, to, record} | Process.get({__MODULE__, :journal}, [])
+    ])
+
+    :ok
+  end
 
   # Only the changes are written, as a changeset does: what the body stored stays.
   defp write(%schema{id: id}, changes), do: {:ok, put(struct!(get(schema, id), changes))}
