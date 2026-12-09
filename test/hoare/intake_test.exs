@@ -93,6 +93,10 @@ defmodule Hoare.IntakeTest do
 
   @opts [store: FakeStore]
 
+  test "Hoare.Graph reads an intake as an edge from the payload state" do
+    assert Hoare.Graph.edges([Receive]) == [{Payload, Receive, Arrived}]
+  end
+
   describe "check/2" do
     test "matches the payload state and fills its witnesses" do
       assert {:ok, %{state: %Payload{number: "n-1", account_id: 7, external_id: "x-1"}}} =

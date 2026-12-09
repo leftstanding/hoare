@@ -36,7 +36,7 @@ defmodule Hoare.Transition do
   and does not reach it.
   """
 
-  import Hoare.Result, only: [kleisli: 1, tap_error: 2]
+  import Hoare.Result, only: [kleisli: 1, map: 2, tap_error: 2]
 
   alias Hoare.State
   alias Hoare.Store
@@ -53,6 +53,8 @@ defmodule Hoare.Transition do
   @type error(reason) :: {:error, reason | commit_error()}
   @type body :: (ctx() -> {:ok, term()} | {:error, term()})
   @type opts :: [store: module(), lock: term()]
+  @type verdict :: :ok | {:error, term()}
+  @type explanation :: %{from: verdict(), guards: [verdict()]}
   @type t :: %__MODULE__{
           from: [module(), ...],
           to: module(),
@@ -95,7 +97,7 @@ defmodule Hoare.Transition do
 
       Pay.run(%Pay{record: invoice}, &record_payment/1, store: Repo)
 
-  Injects `transition/0`, `check/1`, `run/3`, `preloads/0` and
+  Injects `transition/0`, `check/1`, `explain/1`, `run/3`, `preloads/0` and
   `from_statuses/0`. `:preloads` are the transition's own, beyond its states'.
   """
   defmacro __using__(opts) do
@@ -122,6 +124,9 @@ defmodule Hoare.Transition do
 
       @spec check(Hoare.Transition.ctx()) :: {:ok, Hoare.Transition.ctx()} | {:error, term()}
       def check(ctx), do: Hoare.Transition.check(transition(), ctx)
+
+      @spec explain(Hoare.Transition.ctx()) :: Hoare.Transition.explanation()
+      def explain(ctx), do: Hoare.Transition.explain(transition(), ctx)
 
       @spec run(Hoare.Transition.ctx(), Hoare.Transition.body(), Hoare.Transition.opts()) ::
               {:ok, Hoare.Transition.ctx()} | {:error, term()}
@@ -172,6 +177,32 @@ defmodule Hoare.Transition do
   end
 
   @doc """
+  Why the context may or may not take the transition: `from`, then every guard.
+
+  Unlike `check/2` a failing guard does not stop the rest; it leaves the
+  context as it was for the next, so each reason is reported. Guards do not
+  run when `from` does not match.
+  """
+  @spec explain(t(), ctx()) :: explanation()
+  def explain(%Transition{from: from, guards: guards}, %{record: record} = ctx) do
+    case State.match_any(from, record) do
+      {:ok, state} -> %{from: :ok, guards: verdicts(guards, %{ctx | state: state})}
+      error -> %{from: error, guards: []}
+    end
+  end
+
+  defp verdicts(guards, ctx) do
+    guards
+    |> Enum.map_reduce(ctx, fn guard, ctx ->
+      case guard.(ctx) do
+        {:ok, ctx} -> {:ok, ctx}
+        error -> {error, ctx}
+      end
+    end)
+    |> elem(0)
+  end
+
+  @doc """
   Runs the transition end to end: guards, then effects, then the commit.
 
   `body` is the domain's own writes; `commit/5` wraps them. On success the
@@ -179,27 +210,28 @@ defmodule Hoare.Transition do
   needs `:store`, a `Hoare.Store`; `:lock` defaults to `{schema, id}`.
   """
   @spec run(t(), ctx(), body(), opts()) :: {:ok, ctx()} | {:error, term()}
-  def run(%Transition{} = transition, ctx, body, opts) when is_function(body, 1),
-    do: discharge(transition, ctx, &commit(transition, &1, body, &2, opts))
+  def run(%Transition{} = transition, ctx, body, opts) when is_function(body, 1) do
+    discharge(transition, ctx, fn ctx, converges? ->
+      transition |> commit(ctx, body, converges?, opts) |> map(&%{ctx | record: &1})
+    end)
+  end
 
   @doc """
   Discharges the triple with the given commit: the guards, then the effects,
   then `commit`, undoing what ran when it fails.
 
   `commit` takes the checked context and whether every completed effect was
-  bare, and answers with the record the run ends on. `run/4` hands it
-  `commit/5`; `Hoare.Intake` hands it one keyed differently.
+  bare, and answers with the context the run ends on. `run/4` hands it
+  `commit/5`; `Hoare.Intake` one keyed differently; `Hoare.Decision` one
+  that appends events.
   """
-  @spec discharge(t(), ctx(), (ctx(), boolean() -> {:ok, Store.subject()} | {:error, term()})) ::
+  @spec discharge(t(), ctx(), (ctx(), boolean() -> {:ok, ctx()} | {:error, term()})) ::
           {:ok, ctx()} | {:error, term()}
   def discharge(%Transition{effects: effects} = transition, ctx, commit)
       when is_list(effects) and is_function(commit, 2) do
     with {:ok, ctx} <- check(transition, ctx),
          {:ok, ctx, done} <- perform(transition, ctx),
-         {:ok, arrived} <-
-           ctx |> commit.(converges?(done)) |> tap_error(&fail(transition, done, ctx, &1)) do
-      {:ok, %{ctx | record: arrived}}
-    end
+         do: ctx |> commit.(converges?(done)) |> tap_error(&fail(transition, done, ctx, &1))
   end
 
   @doc """
@@ -208,9 +240,10 @@ defmodule Hoare.Transition do
   `to`'s tag, asserts `to` on a second read and journals the move when the
   store keeps a journal (`Hoare.Store.journal/5`).
 
-  A record already in `to` is a concurrent run of the same transition: it
-  commits nothing and is `{:ok, record}` when `converges?` (no effect left
-  anything behind), `{:error, :status_changed}` otherwise. A record in neither
+  A record already in `to`, when `to` is not also a `from`, is a concurrent
+  run of the same transition: it commits nothing and is `{:ok, record}` when
+  `converges?` (no effect left anything behind), `{:error, :status_changed}`
+  otherwise. A record in neither
   is `{:error, :status_changed}`; one still in `from` whose properties or
   guards no longer hold returns their reason. A violated `to` raises, rolling
   the transaction back. The tag is written through the schema's
@@ -248,9 +281,18 @@ defmodule Hoare.Transition do
     end)
   end
 
-  defp position(record, %Transition{from: from, to: to}) do
+  @doc """
+  Where the record stands against the transition.
+
+  `{:to, record}` when it has arrived and `to` is not also a `from`, so the
+  run is a repeat; `{:from, record}` when it may leave; `{:error,
+  :status_changed}` when it is in neither.
+  """
+  @spec position(Store.subject(), t()) ::
+          {:from | :to, Store.subject()} | {:error, :status_changed}
+  def position(record, %Transition{from: from, to: to}) do
     cond do
-      in_state?(to, record) -> {:to, record}
+      to not in from and in_state?(to, record) -> {:to, record}
       Enum.any?(from, &in_state?(&1, record)) -> {:from, record}
       true -> {:error, :status_changed}
     end

@@ -65,6 +65,7 @@ defmodule Hoare.Intake do
   """
 
   alias Hoare.Intake
+  alias Hoare.Result
   alias Hoare.State
   alias Hoare.Store
   alias Hoare.Transition
@@ -87,7 +88,8 @@ defmodule Hoare.Intake do
 
   `:key` and `:identity` are witnesses of the `from` states; `:identity`
   defaults to none, which makes the key alone the identity. Injects
-  `intake/0`, `check/1`, `run/3` and `preloads/0`; `guards/0`, `effects/0`
+  `intake/0`, `transition/0` (so `Hoare.Graph` reads it), `check/1`, `explain/1`,
+  `run/3` and `preloads/0`; `guards/0`, `effects/0`
   and `stranded/2` are the `Hoare.Transition` callbacks, unchanged.
   """
   defmacro __using__(opts) do
@@ -120,6 +122,9 @@ defmodule Hoare.Intake do
       @spec check(Hoare.Transition.ctx()) :: {:ok, Hoare.Transition.ctx()} | {:error, term()}
       def check(ctx), do: Hoare.Transition.check(intake().transition, ctx)
 
+      @spec explain(Hoare.Transition.ctx()) :: Hoare.Transition.explanation()
+      def explain(ctx), do: Hoare.Transition.explain(intake().transition, ctx)
+
       @spec run(Hoare.Transition.ctx(), Hoare.Transition.body(), Hoare.Intake.opts()) ::
               {:ok, Hoare.Transition.ctx()} | {:error, term()}
       def run(ctx, body, opts), do: Hoare.Intake.run(intake(), ctx, body, opts)
@@ -148,6 +153,9 @@ defmodule Hoare.Intake do
 
         %{intake | transition: transition}
       end
+
+      @spec transition() :: Hoare.Transition.t()
+      def transition, do: intake().transition
     end
   end
 
@@ -167,7 +175,9 @@ defmodule Hoare.Intake do
           {:ok, Transition.ctx()} | {:error, term()}
   def run(%Intake{transition: transition} = intake, ctx, body, opts)
       when is_function(body, 1) do
-    Transition.discharge(transition, ctx, &commit(intake, &1, body, &2, opts))
+    Transition.discharge(transition, ctx, fn ctx, converges? ->
+      intake |> commit(ctx, body, converges?, opts) |> Result.map(&%{ctx | record: &1})
+    end)
   end
 
   @doc """

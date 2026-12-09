@@ -320,9 +320,9 @@ Asked of a record rather than a state, the graph says what it could take now:
 Hoare.Graph.candidates(transitions, invoice)
 #=> [Invoice.Pay, Invoice.Cancel]            from matches, guards unrun
 
-Hoare.Graph.available(transitions, invoice, fn
-  Invoice.Pay -> [payment_method: card]
-  _ -> []
+Hoare.Graph.available(transitions, fn
+  Invoice.Pay -> %Invoice.Pay{record: invoice, payment_method: card}
+  via -> struct!(via, record: invoice)
 end)
 #=> [Invoice.Pay, Invoice.Cancel]            the whole check
 ```

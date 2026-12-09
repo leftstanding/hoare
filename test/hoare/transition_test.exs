@@ -172,6 +172,55 @@ defmodule Hoare.TransitionTest do
     end
   end
 
+  describe "explain/2" do
+    test "reports every guard's verdict, past a failing one" do
+      transition = %{
+        @a_to_b
+        | guards: [fn _ -> {:error, :blocked} end, &{:ok, &1}, fn _ -> {:error, :late} end]
+      }
+
+      assert Transition.explain(transition, ctx(:A)) ==
+               %{from: :ok, guards: [{:error, :blocked}, :ok, {:error, :late}]}
+    end
+
+    test "threads a passing guard's refinement to the next" do
+      transition = %{
+        @a_to_b
+        | guards: [
+            &{:ok, Map.put(&1, :seen, true)},
+            &if(&1[:seen], do: {:ok, &1}, else: {:error, :unseen})
+          ]
+      }
+
+      assert Transition.explain(transition, ctx(:A)) == %{from: :ok, guards: [:ok, :ok]}
+    end
+
+    test "reports from's reason and runs no guard when from does not match" do
+      transition = %{@a_to_b | guards: [fn _ -> flunk("guard ran") end]}
+
+      assert Transition.explain(transition, ctx(:B)) == %{from: {:error, :not_a}, guards: []}
+    end
+  end
+
+  describe "position/2" do
+    test "a record already in to is a repeat" do
+      record = %Record{id: 1, status: :B}
+
+      assert Transition.position(record, @a_to_b) == {:to, record}
+    end
+
+    test "a record in from may leave, even when to is also a from" do
+      record = %Record{id: 1, status: :B}
+
+      assert Transition.position(record, %Transition{from: [B], to: B}) == {:from, record}
+    end
+
+    test "a record in neither has changed status" do
+      assert Transition.position(%Record{id: 1, status: :C}, @a_to_b) ==
+               {:error, :status_changed}
+    end
+  end
+
   describe "preloads/1" do
     test "concatenates the from states', the to state's and the transition's own" do
       assert Transition.preloads(%{@a_to_b | preloads: [own: :nested]}) ==
@@ -310,6 +359,15 @@ defmodule Hoare.TransitionTest do
 
       assert {:ok, %{record: %Record{status: :B}}} =
                run(transition, ctx(:A), fn _ -> flunk("body ran") end)
+    end
+
+    test "runs the body of a self-loop rather than converging" do
+      FakeStore.stored(%Record{id: 1, status: :B, witness: "seen"})
+
+      assert {:ok, %{record: %Record{status: :B, witness: "again"}}} =
+               run(%Transition{from: [B], to: B}, ctx(:B), fn ctx ->
+                 {:ok, FakeStore.stored(%{ctx.record | witness: "again"})}
+               end)
     end
 
     test "refuses a record already in the to state when an effect must be undone" do

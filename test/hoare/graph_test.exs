@@ -62,15 +62,15 @@ defmodule Hoare.GraphTest do
     assert Graph.candidates(@transitions, %Invoice{id: 1, status: :paid}) == []
   end
 
-  test "available/3 runs the guards on the context the caller supplies" do
+  test "available/2 runs the whole check on the context the caller builds" do
     issued = %Invoice{id: 1, status: :issued}
 
-    assert Graph.available(@transitions, issued, fn
-             Pay -> [method: :card]
-             _ -> []
+    assert Graph.available(@transitions, fn
+             Pay -> %Pay{record: issued, method: :card}
+             via -> struct!(via, record: issued)
            end) == [Pay, Cancel]
 
-    assert Graph.available(@transitions, issued, fn _ -> [] end) == [Cancel]
+    assert Graph.available(@transitions, &struct!(&1, record: issued)) == [Cancel]
   end
 
   test "to_mermaid/1 draws the state diagram" do

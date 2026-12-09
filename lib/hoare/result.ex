@@ -42,6 +42,10 @@ defmodule Hoare.Result do
     error
   end
 
+  @spec map(t(a), (a -> b)) :: t(b) when a: term(), b: term()
+  def map({:ok, value}, fun), do: {:ok, fun.(value)}
+  def map({:error, _} = error, _fun), do: error
+
   @spec map_error(t(a), (term() -> term())) :: t(a) when a: term()
   def map_error({:ok, _} = ok, _fun), do: ok
   def map_error({:error, reason}, fun), do: {:error, fun.(reason)}
