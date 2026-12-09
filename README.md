@@ -30,7 +30,7 @@ plain `{:ok, value} | {:error, reason}` tuples throughout.
 ```elixir
 def deps do
   [
-    {:hoare, "~> 0.4"}
+    {:hoare, "~> 0.5"}
   ]
 end
 ```
