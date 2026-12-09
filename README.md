@@ -21,7 +21,8 @@ perform  effects                        IO; bare = idempotent, {run, undo} = rev
 commit   lock ▸ read ▸ check ▸ body ▸ write to ▸ read ▸ assert to ▸ journal      one transaction
 ```
 
-No processes, no DSL beyond three `use` macros, no dependencies. Results are
+No processes, no DSL beyond four `use` macros, no required dependencies:
+`sourced` is optional, for decisions over event-sourced subjects. Results are
 plain `{:ok, value} | {:error, reason}` tuples throughout.
 
 ## Installation
@@ -238,6 +239,63 @@ narrower and exact: a record exists under this key, it is this same thing,
 and it was in `to` when it was created. That last clause holds only while
 every writer of the record is declared.
 
+## Decisions
+
+A subject whose state is folded from events rather than read from a row
+takes `Hoare.Decision`, on a [Sourced](https://hex.pm/packages/sourced) store.
+Add the optional dependency and register the events under
+`Sourced.Middleware.Domain`:
+
+```elixir
+{:sourced, "~> 0.3"}
+```
+
+The triple is the same; the commit is a conditional append instead of a
+locked write, and there is nothing to lock and no effect to undo.
+
+```elixir
+defmodule Ship do
+  use Hoare.Decision,
+    from: [Placed],
+    to: Shipped,
+    subject: :order,
+    ctx: [:order_id, :address]
+
+  import Hoare.Result, only: [ensure: 2]
+
+  @impl Hoare.Decision
+  def model(%Ship{order_id: id}), do: %{order: Orders.order(id), carrier: Carriers.open()}
+
+  @impl Hoare.Decision
+  def guards, do: [ensure(&(&1.address != nil), :no_address)]
+
+  @impl Hoare.Decision
+  def decide(%Ship{order_id: id, address: address}),
+    do: [%OrderShipped{id: id, address: address}]
+end
+
+Ship.run(%Ship{order_id: 1, address: "..."}, store: store)
+#=> {:ok, %Ship{record: %{status: :shipped}, events: [...], sequence: 42}}
+#   | {:error, :not_placed | :no_address | :contended}
+```
+
+`model/1` names the slices the decision reads, `Sourced.Projection`s keyed by
+name; `subject` is the one whose state moves, as `record`, and every slice is
+in `states` for the guards.
+
+```
+read     slices ▸ subject as record
+repeat   subject already in to (to not a from)  ▸ {:ok, ctx}, nothing appended
+check    from ▸ guards
+decide   events ▸ fold onto every slice ▸ assert to         a miss raises: decide and fold disagree
+append   on the condition the slices were read at; lost to a rival ▸ refresh, check again
+```
+
+A transition whose `to` is also a `from`, and a fact that moves from any
+state to any state, is never a repeat by state alone: it always runs, so
+deduplicate it on the message instead. `Ship.read/2` fills the context
+without deciding, for the pure `Ship.check/1` and `Ship.explain/1`.
+
 ## Store
 
 `Hoare.Store` is the four operations the commit needs:
@@ -293,6 +351,21 @@ assert {:ok, %Pay{record: %Invoice{status: :paid}}} =
 
 Guards and properties are plain functions of data: `Pay.check/1` and
 `Hoare.State.match/2` need no store at all.
+
+`Hoare.Decision.Case` gives decisions given / when / then on a fresh
+in-memory Sourced store per test:
+
+```elixir
+use Hoare.Decision.Case, events: [OrderPlaced, OrderShipped]
+
+test "ships a placed order", %{store: store} do
+  assert store |> given([%OrderPlaced{id: 1}]) |> decided(%Ship{order_id: 1, address: "dock"}) ==
+           {:ok, [%OrderShipped{id: 1, address: "dock"}]}
+end
+```
+
+`explain/1` on any transition, intake or decision reports `from` and every
+guard's verdict, past the first that fails, where `check/1` stops at it.
 
 ## Graph
 

@@ -37,5 +37,10 @@ defmodule Hoare.MixProject do
     ]
   end
 
-  defp deps, do: [{:ex_doc, "~> 0.34", only: :dev, runtime: false}]
+  defp deps do
+    [
+      {:sourced, "~> 0.3", optional: true},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+    ]
+  end
 end
