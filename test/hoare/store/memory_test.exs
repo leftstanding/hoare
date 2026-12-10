@@ -78,6 +78,18 @@ defmodule Hoare.Store.MemoryTest do
     end
   end
 
+  describe "journal/4" do
+    test "keeps the entries in the order they were journaled" do
+      paid = %Record{id: 1, status: :B}
+      void = %Record{id: 1, status: :C}
+
+      :ok = Memory.journal(A, Pay, B, paid)
+      :ok = Memory.journal(B, Cancel, C, void)
+
+      assert Memory.journaled() == [{A, Pay, B, paid}, {B, Cancel, C, void}]
+    end
+  end
+
   describe "transact_with_lock/2" do
     test "returns the function's result" do
       assert Memory.transact_with_lock(:any, fn -> {:ok, :done} end) == {:ok, :done}

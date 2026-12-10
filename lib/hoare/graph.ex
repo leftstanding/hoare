@@ -8,7 +8,14 @@ defmodule Hoare.Graph do
   `to_mermaid/1` into the docs. `leaving/2` and `entering/2` ask a single
   state for its edges, so a test can name a sink (`leaving/2` is empty) or an
   unreachable state (`entering/2` is empty).
+
+  `candidates/2` and `available/2` ask the same of a record rather than a
+  state: what it could take now. The record must carry the preloads of every
+  transition asked about.
   """
+
+  alias Hoare.State
+  alias Hoare.Store
 
   @type edge :: {from :: module(), via :: module(), to :: module()}
 
@@ -40,6 +47,26 @@ defmodule Hoare.Graph do
   def entering(transitions, state) do
     for({_from, via, ^state} <- edges(transitions), do: via) |> Enum.uniq()
   end
+
+  @doc """
+  The transitions whose `from` the record is in, by tag and properties; guards are not run.
+
+  What to offer before the caller has what the guards read. `available/2`
+  runs the whole check.
+  """
+  @spec candidates([module()], Store.subject()) :: [module()]
+  def candidates(transitions, record),
+    do: Enum.filter(transitions, &match?({:ok, _}, State.match_any(&1.transition().from, record)))
+
+  @doc """
+  The transitions that may be taken now: the whole check, `from` and guards.
+
+  `ctx_for` builds, for each transition, the context its `check/1` runs on:
+  `&struct!(&1, record: record)` when the guards read the record alone.
+  """
+  @spec available([module()], (module() -> map())) :: [module()]
+  def available(transitions, ctx_for),
+    do: Enum.filter(transitions, &match?({:ok, _}, &1.check(ctx_for.(&1))))
 
   @doc "A Mermaid `stateDiagram-v2`, modules labelled by their last segment."
   @spec to_mermaid([module()]) :: String.t()

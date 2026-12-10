@@ -40,6 +40,46 @@ defmodule Hoare.TransitionTest do
       send(self(), {:updated, record})
       Memory.update(changeset)
     end
+
+    @impl Hoare.Store
+    def journal(from, via, to, record) do
+      send(self(), {:journaled, from, via, to, record})
+      Memory.journal(from, via, to, record)
+    end
+  end
+
+  # Keeps no journal: the commit is what it was before one existed.
+  defmodule Unjournaled do
+    @behaviour Hoare.Store
+
+    alias Hoare.Store.Memory
+
+    @impl Hoare.Store
+    defdelegate transact_with_lock(lock, fun), to: Memory
+    @impl Hoare.Store
+    defdelegate read(schema, id, preloads), to: Memory
+    @impl Hoare.Store
+    defdelegate read_by(schema, key, preloads), to: Memory
+    @impl Hoare.Store
+    defdelegate update(changeset), to: Memory
+  end
+
+  # Refuses the entry: the move must not stand without it.
+  defmodule RefusingJournal do
+    @behaviour Hoare.Store
+
+    alias Hoare.Store.Memory
+
+    @impl Hoare.Store
+    defdelegate transact_with_lock(lock, fun), to: Memory
+    @impl Hoare.Store
+    defdelegate read(schema, id, preloads), to: Memory
+    @impl Hoare.Store
+    defdelegate read_by(schema, key, preloads), to: Memory
+    @impl Hoare.Store
+    defdelegate update(changeset), to: Memory
+    @impl Hoare.Store
+    def journal(_from, _via, _to, _record), do: {:error, :journal_refused}
   end
 
   defmodule A do
@@ -129,6 +169,55 @@ defmodule Hoare.TransitionTest do
       }
 
       assert Transition.check(transition, ctx(:A)) == {:error, :blocked}
+    end
+  end
+
+  describe "explain/2" do
+    test "reports every guard's verdict, past a failing one" do
+      transition = %{
+        @a_to_b
+        | guards: [fn _ -> {:error, :blocked} end, &{:ok, &1}, fn _ -> {:error, :late} end]
+      }
+
+      assert Transition.explain(transition, ctx(:A)) ==
+               %{from: :ok, guards: [{:error, :blocked}, :ok, {:error, :late}]}
+    end
+
+    test "threads a passing guard's refinement to the next" do
+      transition = %{
+        @a_to_b
+        | guards: [
+            &{:ok, Map.put(&1, :seen, true)},
+            &if(&1[:seen], do: {:ok, &1}, else: {:error, :unseen})
+          ]
+      }
+
+      assert Transition.explain(transition, ctx(:A)) == %{from: :ok, guards: [:ok, :ok]}
+    end
+
+    test "reports from's reason and runs no guard when from does not match" do
+      transition = %{@a_to_b | guards: [fn _ -> flunk("guard ran") end]}
+
+      assert Transition.explain(transition, ctx(:B)) == %{from: {:error, :not_a}, guards: []}
+    end
+  end
+
+  describe "position/2" do
+    test "a record already in to is a repeat" do
+      record = %Record{id: 1, status: :B}
+
+      assert Transition.position(record, @a_to_b) == {:to, record}
+    end
+
+    test "a record in from may leave, even when to is also a from" do
+      record = %Record{id: 1, status: :B}
+
+      assert Transition.position(record, %Transition{from: [B], to: B}) == {:from, record}
+    end
+
+    test "a record in neither has changed status" do
+      assert Transition.position(%Record{id: 1, status: :C}, @a_to_b) ==
+               {:error, :status_changed}
     end
   end
 
@@ -272,6 +361,15 @@ defmodule Hoare.TransitionTest do
                run(transition, ctx(:A), fn _ -> flunk("body ran") end)
     end
 
+    test "runs the body of a self-loop rather than converging" do
+      FakeStore.stored(%Record{id: 1, status: :B, witness: "seen"})
+
+      assert {:ok, %{record: %Record{status: :B, witness: "again"}}} =
+               run(%Transition{from: [B], to: B}, ctx(:B), fn ctx ->
+                 {:ok, FakeStore.stored(%{ctx.record | witness: "again"})}
+               end)
+    end
+
     test "refuses a record already in the to state when an effect must be undone" do
       FakeStore.stored(%Record{id: 1, status: :B})
 
@@ -327,6 +425,35 @@ defmodule Hoare.TransitionTest do
 
       assert run(@from_witnessed, ctx(:A), fn _ -> flunk("body ran") end) ==
                {:error, :status_changed}
+    end
+  end
+
+  describe "commit/5 with a journal" do
+    test "journals the move from the state it left to the to state, on the committed record" do
+      assert {:ok, %{record: committed}} = run(%{@a_to_b | via: Bare}, ctx(:A))
+      assert_received {:journaled, A, Bare, B, ^committed}
+    end
+
+    test "journals nothing when a concurrent run already made the move" do
+      FakeStore.stored(%Record{id: 1, status: :B, witness: "seen"})
+
+      assert {:ok, _} = run(@a_to_b, ctx(:A), fn _ -> flunk("body ran") end)
+      refute_received {:journaled, _, _, _, _}
+    end
+
+    test "fails the commit, undoing what ran, when the journal refuses" do
+      undoable = {&{:ok, &1}, fn _ -> tap(:ok, fn _ -> send(self(), :undone) end) end}
+      transition = %{@a_to_b | effects: [undoable]}
+
+      assert Transition.run(transition, ctx(:A), &{:ok, &1}, store: RefusingJournal) ==
+               {:error, :journal_refused}
+
+      assert_received :undone
+    end
+
+    test "commits without one when the store keeps none" do
+      assert {:ok, %{record: %Record{status: :B}}} =
+               Transition.run(@a_to_b, ctx(:A), &{:ok, &1}, store: Unjournaled)
     end
   end
 
@@ -462,13 +589,19 @@ defmodule Hoare.TransitionTest do
 
   describe "use Hoare.Transition" do
     test "defaults to no guards, no effects and no stranded hook" do
-      assert Bare.transition() == @a_to_b
+      assert Bare.transition() == %{@a_to_b | via: Bare}
       assert %Bare{} == %Bare{record: nil, state: nil}
     end
 
     test "assembles the declaration from the options and the callbacks" do
-      assert %Transition{from: [A], to: B, guards: [_], effects: [_], preloads: [:own]} =
-               Declared.transition()
+      assert %Transition{
+               from: [A],
+               to: B,
+               via: Declared,
+               guards: [_],
+               effects: [_],
+               preloads: [:own]
+             } = Declared.transition()
 
       assert Declared.preloads() == [:from_a, :own]
       assert Declared.from_statuses() == [:A]

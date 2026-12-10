@@ -45,8 +45,8 @@ defmodule Hoare.Intake do
   positioned against `from` and `to` a row either exists or does not.
 
   - No row: the body creates it, and `to` is asserted on the row read back
-    under the key. A body that creates nothing under the key raises, as does
-    one whose row is not in `to`.
+    under the key, then journaled from the payload state. A body that creates
+    nothing under the key raises, as does one whose row is not in `to`.
   - A row matching `identity`: the same payload arriving again. It converges
     as `{:ok, record}` when every completed effect was bare, and is
     `{:error, :already_exists}`, with the undos run, otherwise.
@@ -65,6 +65,7 @@ defmodule Hoare.Intake do
   """
 
   alias Hoare.Intake
+  alias Hoare.Result
   alias Hoare.State
   alias Hoare.Store
   alias Hoare.Transition
@@ -87,7 +88,8 @@ defmodule Hoare.Intake do
 
   `:key` and `:identity` are witnesses of the `from` states; `:identity`
   defaults to none, which makes the key alone the identity. Injects
-  `intake/0`, `check/1`, `run/3` and `preloads/0`; `guards/0`, `effects/0`
+  `intake/0`, `transition/0` (so `Hoare.Graph` reads it), `check/1`, `explain/1`,
+  `run/3` and `preloads/0`; `guards/0`, `effects/0`
   and `stranded/2` are the `Hoare.Transition` callbacks, unchanged.
   """
   defmacro __using__(opts) do
@@ -99,6 +101,7 @@ defmodule Hoare.Intake do
         transition: %Hoare.Transition{
           from: unquote(Keyword.fetch!(opts, :from)),
           to: unquote(Keyword.fetch!(opts, :to)),
+          via: __MODULE__,
           preloads: unquote(Keyword.get(opts, :preloads, []))
         },
         schema: unquote(Keyword.fetch!(opts, :schema)),
@@ -118,6 +121,9 @@ defmodule Hoare.Intake do
 
       @spec check(Hoare.Transition.ctx()) :: {:ok, Hoare.Transition.ctx()} | {:error, term()}
       def check(ctx), do: Hoare.Transition.check(intake().transition, ctx)
+
+      @spec explain(Hoare.Transition.ctx()) :: Hoare.Transition.explanation()
+      def explain(ctx), do: Hoare.Transition.explain(intake().transition, ctx)
 
       @spec run(Hoare.Transition.ctx(), Hoare.Transition.body(), Hoare.Intake.opts()) ::
               {:ok, Hoare.Transition.ctx()} | {:error, term()}
@@ -147,6 +153,9 @@ defmodule Hoare.Intake do
 
         %{intake | transition: transition}
       end
+
+      @spec transition() :: Hoare.Transition.t()
+      def transition, do: intake().transition
     end
   end
 
@@ -166,7 +175,9 @@ defmodule Hoare.Intake do
           {:ok, Transition.ctx()} | {:error, term()}
   def run(%Intake{transition: transition} = intake, ctx, body, opts)
       when is_function(body, 1) do
-    Transition.discharge(transition, ctx, &commit(intake, &1, body, &2, opts))
+    Transition.discharge(transition, ctx, fn ctx, converges? ->
+      intake |> commit(ctx, body, converges?, opts) |> Result.map(&%{ctx | record: &1})
+    end)
   end
 
   @doc """
@@ -192,8 +203,13 @@ defmodule Hoare.Intake do
     end)
   end
 
-  defp create(intake, store, key, ctx, body) do
-    with {:ok, _} <- body.(ctx), do: arrived!(intake, store, key)
+  defp create(%Intake{transition: %Transition{via: via, to: to}} = intake, store, key, ctx, body) do
+    %{state: %from{}} = ctx
+
+    with {:ok, _} <- body.(ctx),
+         {:ok, record} <- arrived!(intake, store, key),
+         :ok <- Store.journal(store, from, via, to, record),
+         do: {:ok, record}
   end
 
   defp arrived!(%Intake{schema: schema, transition: %Transition{to: to}} = intake, store, key) do

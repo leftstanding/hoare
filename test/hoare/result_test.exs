@@ -46,6 +46,16 @@ defmodule Hoare.ResultTest do
     end
   end
 
+  describe "map/2" do
+    test "applies the function to an ok value" do
+      assert map({:ok, 1}, &(&1 + 1)) == {:ok, 2}
+    end
+
+    test "passes an error through untouched" do
+      assert map({:error, :nope}, fn _ -> flunk("function ran") end) == {:error, :nope}
+    end
+  end
+
   describe "map_error/2" do
     test "maps the reason and leaves ok alone" do
       assert map_error({:error, {:status_changed, :X}}, &elem(&1, 0)) == {:error, :status_changed}

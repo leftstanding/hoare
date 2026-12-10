@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.5.0 (2026-12-09)
+
+### Changed
+
+- `Hoare.Transition.discharge/3`'s commit answers with the context the run
+  ends on, not the record, so a commit can return more than where it arrived.
+- `Hoare.Transition.position/2` is public: the no-op rule every commit shares.
+
+### Fixed
+
+- A transition whose `to` is also a `from` runs its body; it used to converge
+  without committing, since every record it leaves is already in `to`.
+
+### Added
+
+- `Hoare.Decision`: a transition over an event-sourced subject, committed as
+  a conditional append to a `Sourced` store; needs the optional `sourced`
+  dependency. Reads its slices, matches `from` on the subject, runs the
+  guards, folds the decided events and asserts `to` before appending; a
+  competing append refreshes and checks again, then `{:error, :contended}`.
+- `transition/0` on `use Hoare.Intake`, so `Hoare.Graph` reads intakes.
+- `Hoare.Transition.explain/2`: `from`, then every guard's verdict, past a
+  failing one; `explain/1` on `use Hoare.Transition`, `Hoare.Intake` and
+  `Hoare.Decision`.
+- `Hoare.Decision.Case`: given / when / then for decisions on a fresh
+  in-memory `Sourced` store per test; `decided/2` answers with the appended
+  events' data or the refusal.
+- `Hoare.Decision.read/3`: the decision's slices read into the context, for
+  the pure `check/1` and `explain/1` it injects alongside `read/2`.
+- `Hoare.Result.map/2`.
+- `Hoare.Store.journal/4`, optional: told inside the commit's transaction of
+  every move, `{from, via, to, record}`, after `to` is asserted; an error fails
+  the commit. Not told when a run converges or an intake replays.
+  `Hoare.Store.journal/5` calls it when the store defines it.
+- `via` on `%Hoare.Transition{}`: the declaring module, set by
+  `use Hoare.Transition` and `use Hoare.Intake`; `nil` when built by hand.
+- `Hoare.Store.Memory.journaled/0`.
+- `Hoare.Graph.candidates/2`: the transitions whose `from` a record is in,
+  guards unrun, and `Hoare.Graph.available/2`: those whose whole check passes,
+  on the context the caller builds per transition.
+
 ## 0.4.0 (2026-09-25)
 
 ### Breaking
